@@ -39,6 +39,7 @@ accel="kvm"
 # the host architecture, i.e. no cross build).
 cross_arch=false
 mkosi_arch_def=''
+mkosi_bootloader_def=''
 
 # some canned hmat defaults - make configurable as/when needed
 # terminology:
@@ -171,6 +172,13 @@ arch_init()
 			export CROSS_COMPILE="${CROSS_COMPILE:-${guest_arch_toolchain}-linux-gnu-}"
 		fi
 		mkosi_arch_def="Architecture=${mkosi_arch}"
+		# The guest is direct-booted (-kernel), so the UKI mkosi would put
+		# in the ESP is dead weight - and for arm64 it is a ~480M one (the
+		# default initrd carries every module of the defconfig kernel),
+		# which overflows the 512M ESP before run_qemu copies its own
+		# kernel in. Bootloader=none keeps the ESP (Bootable=yes) but
+		# skips systemd-boot, the UKI and the initrd build (mkosi >= 20).
+		mkosi_bootloader_def="Bootloader=none"
 		printf 'run_qemu: cross build: %s guest on %s host (ARCH=%s CROSS_COMPILE=%s LLVM=%s, mkosi %s, TCG)\n' \
 			"$guest_arch" "$host_arch" "$ARCH" "${CROSS_COMPILE:-}" "${LLVM:-}" "$mkosi_arch_def"
 	fi
@@ -1052,6 +1060,8 @@ update_rootfs_boot_kernel()
 
 	# Note there is no initrd when booting this way, root filesystem must be built-in.
 	build_kernel_cmdline "PARTUUID=$root_partuuid"
+	# mkosi creates loader/entries/ with systemd-boot; not with Bootloader=none
+	sudo mkdir -p "$(dirname "$conffile")"
 	sudo tee "$conffile" > /dev/null <<- EOF
 		title run-qemu-$_distro ($kver)
 		version $kver
@@ -1386,6 +1396,7 @@ process_mkosi_template()
 		-e "s:@OS_DISTRIBUTION_DEF@:${distribution_def}:" \
 		-e "s:@OS_RELEASE_DEF@:${release_def}:" \
 		-e "s:@OS_ARCH_DEF@:${mkosi_arch_def}:" \
+		-e "s:@BOOTLOADER_DEF@:${mkosi_bootloader_def}:" \
 		-e "s:@ESP_SIZE@:${espsize}:" \
 		-e "s:@ROOT_SIZE@:${rootfssize}:" \
 		-e "s:@ROOT_PASS@:${rootpw}:" \
