@@ -35,6 +35,10 @@ selftests_home=root/built-selftests
 mkosi_opts=("-i" "-f")
 console="ttyS0"
 accel="kvm"
+# Cross-architecture guest, set by arch_init() from rq_guest_arch= (default:
+# the host architecture, i.e. no cross build).
+cross_arch=false
+mkosi_arch_def=''
 
 # some canned hmat defaults - make configurable as/when needed
 # terminology:
@@ -109,14 +113,14 @@ set_qemu_machine()
 {
 	# In the future we could override this with some new --qmachine option
 	# ARG_OPTIONAL_SINGLE([qmachine] ...
-	case "${host_arch}" in
+	case "${guest_arch}" in
 	    x86_64)
 		qemu_machine=q35
 		;;
 	    aarch64)
 		qemu_machine=virt
 		;;
-	    *) fail 'Unknown host architecture %s' "${host_arch}";;
+	    *) fail 'Unknown guest architecture %s' "${guest_arch}";;
 	esac
 }
 
@@ -127,23 +131,49 @@ set_guest_params()
 	    q35)
 		guest_arch_toolchain=x86_64
 		guest_arch_linux=x86_64
+		mkosi_arch=x86-64
 		;;
 	    virt)
 		guest_arch_toolchain=aarch64
 		guest_arch_linux=arm64
+		mkosi_arch=arm64
+		# The virt machine's serial port is a PL011 (ttyAMA0), not a
+		# 16550 (ttyS0): this is where the guest console (and the
+		# --log capture) must go.
+		console="ttyAMA0"
 		;;
 	    *)
 		fail "Unknown QEMU machine=%s" "$qemu_machine";;
 	esac
 	machine_args=("${qemu_machine}")
-	test -n "$qemu" || qemu=qemu-system-"$guest_arch_linux"
+	# QEMU names its binaries after the toolchain arch (qemu-system-aarch64),
+	# not after the Linux ARCH= name (arm64).
+	test -n "$qemu" || qemu=qemu-system-"$guest_arch_toolchain"
 }
 
 arch_init()
 {
 	host_arch=$(uname -m)
+	# rq_guest_arch=aarch64 (or x86_64) in the environment selects a guest
+	# architecture other than the host's. Then: the kernel is cross-compiled
+	# (ARCH= and CROSS_COMPILE=, default <arch>-linux-gnu-; or LLVM=1 if set),
+	# mkosi builds the rootfs for that architecture (needs qemu-user-static +
+	# binfmt_misc on the host), there is no host-built initramfs (the kernel
+	# boots the rootfs directly; see install_build_initrd), and QEMU runs
+	# with TCG. Unset -> the host architecture, exactly as before.
+	guest_arch=${rq_guest_arch:-$host_arch}
 	set_qemu_machine
 	set_guest_params
+	if [ "$guest_arch" != "$host_arch" ]; then
+		cross_arch=true
+		export ARCH="$guest_arch_linux"
+		if [ -z "${LLVM:-}" ]; then
+			export CROSS_COMPILE="${CROSS_COMPILE:-${guest_arch_toolchain}-linux-gnu-}"
+		fi
+		mkosi_arch_def="Architecture=${mkosi_arch}"
+		printf 'run_qemu: cross build: %s guest on %s host (ARCH=%s CROSS_COMPILE=%s LLVM=%s, mkosi %s, TCG)\n' \
+			"$guest_arch" "$host_arch" "$ARCH" "${CROSS_COMPILE:-}" "${LLVM:-}" "$mkosi_arch_def"
+	fi
 }
 
 script_dir="$(cd "$(dirname "$(readlink -e "${BASH_SOURCE[0]}")")" && pwd)"
@@ -473,6 +503,10 @@ process_options_logic()
 	abs_rootfs=$(realpath "${builddir}/${_arg_rootfs}")
 
 	arch_init
+	if $cross_arch; then
+		# KVM cannot run a foreign-architecture guest.
+		_arg_kvm="off"
+	fi
 
 	if [[ $_arg_cxl_test_run == "on" ]]; then
 		_arg_cxl_debug="on"
@@ -623,6 +657,16 @@ install_build_initrd()
 	cp "$inst_path/vmlinuz-$kver" "$inst_prefix/lib/modules/$kver/vmlinuz"
 
 	local ret=0
+	if $cross_arch; then
+		# dracut here would fill the initramfs with HOST binaries, which a
+		# $guest_arch kernel cannot run. Boot without one instead: the
+		# rootfs path must be built into the kernel (=y: virtio-blk/pci,
+		# GPT, the root filesystem - mkosi's default for Fedora is btrfs),
+		# and build_kernel_cmdline adds 'rootwait'.
+		printf 'run_qemu: cross build for %s: no initramfs; root drivers must be built in\n' "$guest_arch"
+		rm -f "$builddir/initramfs-$kver.img"
+		return 0
+	fi
 	dracut --force --verbose \
 		--no-hostonly \
 		--show-modules \
@@ -714,7 +758,7 @@ __build_kernel()
 		install_build_initrd
 	fi
 
-	initrd="$builddir/initramfs-$kver.img"
+	$cross_arch || initrd="$builddir/initramfs-$kver.img"
 }
 
 build_kernel()
@@ -859,6 +903,15 @@ build_kernel_cmdline()
 		"log_buf_len=20M"
 		"memory_hotplug.memmap_on_memory=force"
 	)
+	if $cross_arch; then
+		# No initramfs (install_build_initrd): give the root device time
+		# to probe. On arm64 the ACPI tables come only from the UEFI
+		# firmware (the edk2 pflash images), and the kernel prefers a
+		# device tree when the firmware exposes both; the nvdimm/nfit
+		# stack (nfit_test included) needs ACPI.
+		kcmd+=("rootwait")
+		[ "$qemu_machine" = virt ] && kcmd+=("acpi=force")
+	fi
 	if [[ $_arg_gdb == "on" ]]; then
 		kcmd+=( 
 			"nokaslr"
@@ -1332,6 +1385,7 @@ process_mkosi_template()
 	sed \
 		-e "s:@OS_DISTRIBUTION_DEF@:${distribution_def}:" \
 		-e "s:@OS_RELEASE_DEF@:${release_def}:" \
+		-e "s:@OS_ARCH_DEF@:${mkosi_arch_def}:" \
 		-e "s:@ESP_SIZE@:${espsize}:" \
 		-e "s:@ROOT_SIZE@:${rootfssize}:" \
 		-e "s:@ROOT_PASS@:${rootpw}:" \
@@ -1951,8 +2005,14 @@ prepare_qcmd()
 	if [ $_arg_direct_kernel = "on" ]; then
 		local _err_fmt; _err_fmt="no %s found in $(pwd)/mkosi.extra/; try --no-direct-kernel?"
 		[ -n "$vmlinuz" ] || fail "$_err_fmt" 'vmlinuz*'
-		[ -n "$initrd" ]  || fail "$_err_fmt" 'initramfs*'
-		qcmd+=("-kernel" "$vmlinuz" "-initrd" "$initrd")
+		if $cross_arch; then
+			# No host-built initramfs for a foreign guest (see
+			# install_build_initrd); root drivers are built in.
+			qcmd+=("-kernel" "$vmlinuz")
+		else
+			[ -n "$initrd" ]  || fail "$_err_fmt" 'initramfs*'
+			qcmd+=("-kernel" "$vmlinuz" "-initrd" "$initrd")
+		fi
 		qcmd+=("-append" "${kcmd[*]}")
 	fi
 

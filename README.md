@@ -137,6 +137,35 @@ readlink -f /sys/bus/cxl/devices/mem0
 /sys/devices/pci0000:34/0000:34:00.0/0000:35:00.0/mem0
 ```
 
+## Cross-architecture guest (e.g. aarch64 on an x86_64 host)
+
+By default the guest has the host's architecture. `rq_guest_arch=aarch64` (or
+`x86_64`) in the environment builds and boots a guest of another architecture:
+
+```
+rq_guest_arch=aarch64 ./run_qemu.sh --nfit-test ...
+```
+
+- The kernel is cross-compiled: `ARCH=arm64` and `CROSS_COMPILE=aarch64-linux-gnu-`
+  are exported (override `CROSS_COMPILE`, or set `LLVM=1` for clang/lld).
+  Fedora: `dnf install gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu`.
+- mkosi builds the rootfs with `Architecture=arm64`, which needs
+  `qemu-user-static` (+ binfmt_misc) on the host so the foreign packages'
+  scriptlets can run.
+- There is **no host-built initramfs** (dracut would pack host binaries): the
+  guest boots the rootfs directly, so the root path must be **built into the
+  kernel** (`VIRTIO_BLK=y VIRTIO_PCI=y EFI_PARTITION=y` and the root
+  filesystem, `BTRFS_FS=y` for mkosi's Fedora default), and `rootwait` is added
+  to the command line.
+- QEMU is `qemu-system-aarch64` with the `virt` machine, TCG (`--no-kvm` is
+  implied; `-cpu max`), console `ttyAMA0`, and the edk2 UEFI firmware
+  (`AAVMF_*.fd` from Fedora's `edk2-aarch64` package): on arm64 the ACPI tables
+  only come from UEFI, and the nvdimm/nfit stack needs them (`acpi=force` is
+  added). `--legacy-bios` (no firmware) therefore gives a guest without ACPI.
+- Everything else (`--nfit-test`, `--autorun`, `ndctl=`, `famfs=`, `guest_srcs=`,
+  `builddir=`) works as usual. Expect the in-guest build/test to be several
+  times slower than under KVM.
+
 # mkosi
 
 ## run mkosi from source
