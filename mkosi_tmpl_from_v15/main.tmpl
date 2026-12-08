@@ -8,3 +8,5 @@
 Bootable=yes
 # Only set for a cross-architecture guest (rq_guest_arch=): Bootloader=none
 @BOOTLOADER_DEF@
+# Only set for a cross-architecture guest: KernelModulesInitrdExclude=.*
+@KMOD_INITRD_DEF@

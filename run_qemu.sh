@@ -40,6 +40,7 @@ accel="kvm"
 cross_arch=false
 mkosi_arch_def=''
 mkosi_bootloader_def=''
+mkosi_kmod_initrd_def=''
 
 # some canned hmat defaults - make configurable as/when needed
 # terminology:
@@ -179,6 +180,12 @@ arch_init()
 		# kernel in. Bootloader=none keeps the ESP (Bootable=yes) but
 		# skips systemd-boot, the UKI and the initrd build (mkosi >= 20).
 		mkosi_bootloader_def="Bootloader=none"
+		# Bootable=yes still makes mkosi install a type-1 entry: kernel +
+		# default initrd + a "kernel modules initrd" with EVERY module of
+		# the kernel (395M for an arm64 defconfig) - still too big for the
+		# ESP. Exclude all modules from it; the guest loads its modules
+		# from the rootfs anyway.
+		mkosi_kmod_initrd_def="KernelModulesInitrdExclude=.*"
 		printf 'run_qemu: cross build: %s guest on %s host (ARCH=%s CROSS_COMPILE=%s LLVM=%s, mkosi %s, TCG)\n' \
 			"$guest_arch" "$host_arch" "$ARCH" "${CROSS_COMPILE:-}" "${LLVM:-}" "$mkosi_arch_def"
 	fi
@@ -1397,6 +1404,7 @@ process_mkosi_template()
 		-e "s:@OS_RELEASE_DEF@:${release_def}:" \
 		-e "s:@OS_ARCH_DEF@:${mkosi_arch_def}:" \
 		-e "s:@BOOTLOADER_DEF@:${mkosi_bootloader_def}:" \
+		-e "s:@KMOD_INITRD_DEF@:${mkosi_kmod_initrd_def}:" \
 		-e "s:@ESP_SIZE@:${espsize}:" \
 		-e "s:@ROOT_SIZE@:${rootfssize}:" \
 		-e "s:@ROOT_PASS@:${rootpw}:" \
