@@ -1,0 +1,13 @@
+# Fedora builds pmdk (libpmem) only for x86_64, so these two fio engines do not
+# exist for aarch64 and would fail the whole rootfs transaction of a
+# cross-architecture guest (rq_guest_arch=aarch64). Keep them x86_64-only.
+# (mkosi's architecture names: x86-64, arm64.)
+
+[Match]
+Distribution=fedora
+Architecture=x86-64
+
+[Content]
+Packages=
+  fio-engine-dev-dax
+  fio-engine-libpmem
